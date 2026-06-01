@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use App\Services\MajorMap;
 
 class ChatbotController extends Controller
 {
@@ -42,20 +43,24 @@ class ChatbotController extends Controller
             return $this->handlePureAI($rawMessage);
         }
         $normalizedData = $this->normalizeText($rawMessage);
+        $normalizedData['original_text'] = $rawMessage;
+        $normalizedData['rag_mode'] = $ragEnabled;
         $message = $normalizedData['text'];
 
         try {
             // TYPO SEKARANG LANGSUNG DIPROSES (TIDAK BERTANYA LAGI)
             // Sistem akan menggunakan pesan yang sudah dikoreksi di $message
-            
+
 
             // 1. GREETING DETECTION
             if ($this->isGreeting($message)) {
+                $normalizedData['intent'] = 'GREETING';
                 return $this->finalizeResponse($this->getGreetingResponse($message), $normalizedData);
             }
 
             // 1.2 OUT OF TOPIC DETECTION (Sangat Prioritas - Agar tidak menjawab materi kuliah)
             if ($ragEnabled && $this->isOutOfTopic($message)) {
+                $normalizedData['intent'] = 'OUT_OF_CONTEXT';
                 return $this->finalizeResponse($this->getOutOfTopicResponse(), $normalizedData);
             }
 
@@ -69,6 +74,7 @@ class ChatbotController extends Controller
 
             // 1.5 THANK YOU DETECTION
             if ($this->isThankYou($message) && !$this->isSearchQuery($message)) {
+                $normalizedData['intent'] = 'THANK_YOU';
                 return $this->finalizeResponse($this->getThankYouResponse(), $normalizedData);
             }
 
@@ -101,7 +107,7 @@ class ChatbotController extends Controller
             }
 
             // 2. DETAIL & SELECTION LOGIC (Prioritas Tinggi)
-            
+
             // 4.4.5 LINK TANPA NOMOR ("berikan linknya", "link beasiswanya") - pakai selected_scholarship
             if (preg_match('/\b(link|url|tautan|linknya|websitenya|situsnya)\b/i', $message) &&
                 !preg_match('/\b(nomor|no|nmr|#)\s*\d+/i', $message) &&
@@ -232,9 +238,10 @@ class ChatbotController extends Controller
                     return $this->finalizeResponse("Maaf, nomor tersebut tidak valid atau tidak ada dalam daftar pencarian terakhir Anda.", $normalizedData);
                 }
             }
-            
+
             // 3.5 KONFIRMASI (Acknowledgment: Oke/Iya/Siap)
             if ($this->isAcknowledgment($message)) {
+                $normalizedData['intent'] = 'ACKNOWLEDGMENT';
                 return $this->finalizeResponse("Baik, senang bisa membantu Anda! 😊 Jika nanti ada hal lain yang ingin ditanyakan seputar beasiswa, jangan ragu untuk kembali lagi ya. Semangat dan sukses untuk studinya! 🎓✨", $normalizedData);
             }
 
@@ -259,8 +266,9 @@ class ChatbotController extends Controller
                 $criteria = $this->extractCriteria($message);
                 $lastCriteria = session()->get('last_search_criteria', []);
                 $isSameCountry = empty($criteria['negara']) || $criteria['negara'] === ($lastCriteria['negara'] ?? []);
-                
+
                 if ($isSameCountry) {
+                    $normalizedData['intent'] = 'PAGINATION';
                     return $this->handleNextPage($normalizedData);
                 }
             }
@@ -269,6 +277,7 @@ class ChatbotController extends Controller
 
             // 6. SEARCH & FILTER (Hanya jika RAG aktif)
             if ($ragEnabled && $this->isSearchQuery($message)) {
+                $normalizedData['intent'] = 'SEARCH';
                 return $this->handleSearch($rawMessage, $message, $normalizedData);
             }
 
@@ -276,10 +285,11 @@ class ChatbotController extends Controller
             $isGreeting = preg_match('/\b(halo|hai|pagi|siang|sore|malam|tanya|nanya|makasih|thanks|thank you|mks|pilih|nomor|no|nmr|#|yang lain|selanjutnya|berikutnya)\b/i', $message);
             $isSearch = $this->isSearchQuery($message);
             $isDetail = ($detailIntent !== null);
-            
-            // LOGIKA UTAMA: Jika RAG Aktif, WAJIB masuk salah satu kategori di atas. 
+
+            // LOGIKA UTAMA: Jika RAG Aktif, WAJIB masuk salah satu kategori di atas.
             // Jika tidak (pertanyaan random), TOLAK LANGSUNG.
             if ($ragEnabled && !$isGreeting && !$isSearch && !$isDetail) {
+                $normalizedData['intent'] = 'OUT_OF_CONTEXT';
                 return $this->finalizeResponse($this->getOutOfTopicResponse(), $normalizedData);
             }
 
@@ -292,6 +302,7 @@ class ChatbotController extends Controller
 
             // 1.10 SEARCH HANDLER
             if ($ragEnabled && $isSearch) {
+                $normalizedData['intent'] = 'SEARCH';
                 return $this->handleSearch($rawMessage, $message, $normalizedData);
             }
 
@@ -300,7 +311,7 @@ class ChatbotController extends Controller
 
         } catch (\Exception $e) {
             Log::error("Chatbot Error: " . $e->getMessage());
-            
+
             $errorMessage = 'Maaf, terjadi gangguan saat memproses pertanyaan kamu. Silakan coba lagi nanti.';
             if (str_contains($e->getMessage(), 'timed out') || str_contains($e->getMessage(), 'Connection timed out')) {
                 $errorMessage = 'Maaf, koneksi ke server AI kami sedang lambat. Silakan coba sesaat lagi.';
@@ -377,7 +388,7 @@ class ChatbotController extends Controller
             'bole' => 'boleh', 'bisakah' => 'boleh', 'mau' => 'boleh'
         ];
         foreach ($synonyms as $key => $value) {
-            // Gunakan preg_replace dengan word boundary agar tidak merusak kata lain 
+            // Gunakan preg_replace dengan word boundary agar tidak merusak kata lain
             // (misal: 'no' tidak merubah 'nomor' menjadi 'nomormor')
             $text = preg_replace('/\b' . preg_quote($key, '/') . '\b/i', $value, $text);
         }
@@ -385,7 +396,7 @@ class ChatbotController extends Controller
         // 2. Typo Tolerance dengan Algoritma Levenshtein (Sangat Pintar)
         // Mengecek kemiripan kata untuk mentoleransi typo
         $targetWords = [
-            'benefit', 'benefitnya', 'persyaratan', 'syaratnya', 'syarat', 'deadline', 'deadlinenya', 
+            'benefit', 'benefitnya', 'persyaratan', 'syaratnya', 'syarat', 'deadline', 'deadlinenya',
             'apply', 'daftar', 'daftarnya', 'pendaftaran', 'beasiswa', 'beasiswanya', 'pendanaan',
             'detail', 'boleh', 'terimakasih', 'makasih', 'negara', 'benua', 'kapan', 'gimana', 'dimana', 'bagaimana', 'cara',
             'jepang', 'korea', 'inggris', 'jerman', 'belanda', 'kanada', 'australia', 'malaysia', 'singapura', 'thailand', 'rusia', 'turki', 'mesir', 'prancis', 'amerika'
@@ -429,6 +440,8 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     if ($responseTime !== null) {
         Log::info("Chatbot Response Time: {$responseTime}ms | Success: " . ($success ? 'true' : 'false'));
     }
+
+    // Log ke chat_logs (existing)
     try {
         \App\Models\ChatLog::create([
             'user_message'      => $normalizedData['text'] ?? '',
@@ -440,6 +453,33 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     } catch (\Exception $e) {
         \Illuminate\Support\Facades\Log::warning('ChatLog gagal disimpan: ' . $e->getMessage());
     }
+
+    // Log ke chatbot_logs (task.md spec — detailed metrics)
+    try {
+        $isFallback = $success && (
+            str_contains($answer, 'tidak menemukan') ||
+            str_contains($answer, 'di luar topik') ||
+            str_contains($answer, 'hanya menyediakan informasi') ||
+            str_contains($answer, 'tidak memiliki data') ||
+            str_contains($answer, 'belum tersedia')
+        );
+
+        \App\Models\ChatbotLog::create([
+            'session_id'             => session()->getId(),
+            'user_message'           => $normalizedData['original_text'] ?? $normalizedData['text'] ?? '',
+            'normalized_message'     => $normalizedData['text'] ?? '',
+            'intent'                 => $normalizedData['intent'] ?? null,
+            'rag_mode'               => $normalizedData['rag_mode'] ?? true,
+            'query_time_ms'          => $normalizedData['query_time_ms'] ?? null,
+            'ai_response_time_ms'    => $normalizedData['ai_response_time_ms'] ?? null,
+            'total_response_time_ms' => $responseTime ? (int) $responseTime : null,
+            'results_count'          => $normalizedData['results_count'] ?? 0,
+            'is_fallback'            => $isFallback,
+        ]);
+    } catch (\Exception $e) {
+        \Illuminate\Support\Facades\Log::warning('ChatbotLog gagal disimpan: ' . $e->getMessage());
+    }
+
     return response()->json([
         'success' => $success,
         'answer' => $answer,
@@ -451,7 +491,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     {
         $greetings = ['halo', 'hai', 'hi', 'hello', 'pagi', 'siang', 'sore', 'malam', 'permisi', 'assalamualaikum'];
         $intents = ['mau nanya', 'tanya dong', 'boleh tanya', 'nanya dong', 'saya mau tanya', 'boleh nanya', 'bisakah saya tanya', 'ada yang mau saya tanyakan', 'tanya ngga'];
-        
+
         // Gunakan Regex agar "p" tidak mendeteksi huruf di tengah kata (seperti depok)
         $isGreet = false;
         foreach (array_merge($greetings, $intents) as $word) {
@@ -469,7 +509,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         if ($isGreet) {
             $searchKeywords = ['beasiswa', 'scholarship', 's1', 's2', 's3', 'negara', 'bulan', 'deadline', 'apply', 'benefit', 'syarat'];
             foreach ($searchKeywords as $kw) {
-                if (str_contains($message, $kw)) return false; 
+                if (str_contains($message, $kw)) return false;
             }
             return true;
         }
@@ -532,7 +572,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                 break;
             }
         }
-        
+
         if ($isAck) {
             // Jika pesan mengandung kata kunci pencarian atau cukup panjang, jangan anggap sebagai acknowledgment saja
             if ($this->isSearchQuery($message) || strlen($message) > 15) {
@@ -593,18 +633,18 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         }
 
         // Blokir query yang jelas tidak relevan dengan beasiswa (level pendidikan tidak sesuai)
-        if (preg_match('/\b(smp|sd|sma|tk|anak smp|anak sd|anak sma)\b/i', $message) && 
+        if (preg_match('/\b(smp|sd|sma|tk|anak smp|anak sd|anak sma)\b/i', $message) &&
             !preg_match('/\b(beasiswa sma|beasiswa smp)\b/i', $message)) {
             return false;
         }
 
         // KEYWORD WAJIB (Must Have) - Salah satu harus ada agar dianggap pencarian beasiswa
         $mustHave = [
-            'beasiswa', 'scholarship', 'kuliah', 'studi', 'daftar', 'apply', 'registrasi', 
+            'beasiswa', 'scholarship', 'kuliah', 'studi', 'daftar', 'apply', 'registrasi',
             'pendaftaran', 's1', 's2', 's3', 'd3', 'd4', 'jenjang', 'sarjana', 'magister', 'doktor',
             'fully funded', 'partially funded', 'fully fund', 'partial fund', 'dana penuh', 'dana sebagian'
         ];
-        
+
         $hasStrongKeyword = false;
         foreach ($mustHave as $kw) {
             if (preg_match('/\b' . preg_quote($kw, '/') . '\b/i', $message)) {
@@ -630,7 +670,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $criteria = $this->extractCriteria($message);
             $hasLocationOrTime = !empty($criteria['negara']) || !empty($criteria['benua']) || !empty($criteria['bulan']);
             $hasField = preg_match('/\b(jurusan|prodi|bidang|fakultas)\b/i', $message);
-            
+
             if (!($hasLocationOrTime && $hasField)) {
                 return false;
             }
@@ -669,8 +709,8 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         if (session()->has('selected_scholarship') || session()->has('last_search_results')) {
             // Tetap blokir kata-kata yang SANGAT tidak relevan meskipun ada session
             $extremeForbidden = [
-                'resep', 'masak', 'makan', 'minum', 'tidur', 'politik', 'agama', 'sholat', 'doa', 'game', 
-                'shopee', 'tokopedia', 'tiktok', 'cuaca', 'judi', 'slot', 'hack', 'bobol', 'musik', 'lagu', 
+                'resep', 'masak', 'makan', 'minum', 'tidur', 'politik', 'agama', 'sholat', 'doa', 'game',
+                'shopee', 'tokopedia', 'tiktok', 'cuaca', 'judi', 'slot', 'hack', 'bobol', 'musik', 'lagu',
                 'coding', 'pacar', 'menikah', 'sedih', 'happy', 'senang', 'bahagia', 'kecewa', 'bingung', 'bimbang',
                 'bola', 'film', 'nonton', 'bioskop', 'loker', 'lowongan', 'cpns', 'pns', 'gaji', 'harga',
                 'laptop', 'hp', 'handphone', 'iphone', 'android', 'berita', 'presiden', 'menteri',
@@ -680,7 +720,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             foreach ($extremeForbidden as $bad) {
                 if (str_contains($message, $bad)) return true;
             }
-            return false; 
+            return false;
         }
 
         // BLOKIR AWAL: Frasa yang pasti OOT meskipun ada kata 'kuliah'
@@ -699,7 +739,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         // 1. Kata kunci utama yang WAJIB ada salah satunya agar dianggap relevan
         $scholarshipKeywords = [
             'beasiswa', 'scholarship', 'apply', 'daftar', 'pendaftaran',
-            'deadline', 'ielts', 'toefl', 'loa', 's1', 's2', 's3', 'd3', 'd4', 'syarat', 'persyaratan', 
+            'deadline', 'ielts', 'toefl', 'loa', 's1', 's2', 's3', 'd3', 'd4', 'syarat', 'persyaratan',
             'benefit', 'biaya', 'funding', 'pendanaan', 'negara', 'benua', 'akademik', 'edukasi',
             'fully funded', 'partially funded', 'masih buka', 'tutup', 'buka'
         ];
@@ -724,7 +764,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                     return true; // Dianggap OOT
                 }
                 // "bantuan kuliah", "biaya kuliah" tanpa kata beasiswa = OOT
-                if (preg_match('/\b(bantuan|biaya|cover|ukt|spp|kos|pondok)\b/i', $message) && 
+                if (preg_match('/\b(bantuan|biaya|cover|ukt|spp|kos|pondok)\b/i', $message) &&
                     !preg_match('/\bbeasiswa\b/i', $message)) {
                     return true;
                 }
@@ -751,7 +791,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         foreach ($broadKeywords as $broad) {
             if (str_contains($message, $broad)) {
                 // "Universitas" tanpa kata "beasiswa/kuliah/studi" dianggap Out of Topic
-                return true; 
+                return true;
             }
         }
 
@@ -762,21 +802,21 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             'agama', 'sholat', 'doa', 'cinta', 'pacar', 'menikah', 'belanja', 'harga', 'shopee', 'tokopedia', 'tiktok', 'tidur',
             'makanan', 'minuman', 'restoran', 'lokasi', 'alamat', 'peta', 'film', 'bioskop', 'download', 'nonton',
             'bola', 'pemain', 'atlet', 'klub', 'skor', 'pertandingan',
-            
+
             // Teknologi & Gadget (Non-Edukasi)
             'laptop', 'gaming', 'hp', 'handphone', 'spek', 'iphone', 'android', 'rakit pc',
             'react', 'programming', 'coding', 'laravel', 'python', 'javascript', 'html', 'css',
-            
+
             // Personal & Emosi
             'siapa kamu', 'siapa anda', 'pencipta', 'dibuat oleh', 'nama kamu', 'umur kamu',
             'sedih', 'capek', 'lelah', 'pusing', 'galau', 'kesal', 'marah', 'bosan', 'curhat',
-            
+
             // Keamanan & Ilegal
             'hack', 'hacking', 'bobol', 'virus', 'malware', 'phishing', 'judi', 'slot', 'gacor', 'link judi',
-            
+
             // Karir & Pekerjaan Umum
             'loker', 'lowongan', 'kerja', 'gaji', 'cpns', 'pns', 'magang umum', 'karir',
-            
+
             // Kata Tanya/Instruksi Umum (Tanpa Konteks Beasiswa)
             'metode', 'cara', 'tutor', 'tutorial', 'tips', 'trik', 'rekomendasi', 'apa itu'
         ];
@@ -791,7 +831,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         }
 
         // 7. Default: Jika pesan lumayan panjang tapi tidak mengandung kata kunci beasiswa sama sekali
-        return strlen($message) > 10; 
+        return strlen($message) > 10;
     }
 
     private function handleFAQ($message)
@@ -821,7 +861,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     }
 
     // Fungsi handleSelection dihapus karena logikanya sudah terintegrasi di ask()
-    
+
     private function getDetailIntent($message)
     {
         $m = strtolower($message);
@@ -867,27 +907,27 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         $ans = "";
 
         switch ($intent) {
-            case 'benefit': 
+            case 'benefit':
                 $content = $selected['benefit'] ?? '-';
                 // UJI COBA 3: Jika data di dataset kosong/minim, gunakan AI untuk melengkapi
                 if ($content === '-' || strlen($content) < 20) {
                     return $this->handlePureAI("Tolong jelaskan apa saja benefit atau cakupan beasiswa dari {$name} secara detail.", true, $normalizedData, true);
                 }
                 $translated = $this->translateToIndonesian($content);
-                $ans = "Benefit **$name**:\n" . $translated; 
+                $ans = "Benefit **$name**:\n" . $translated;
                 break;
-            case 'persyaratan': 
-            case 'syarat': 
+            case 'persyaratan':
+            case 'syarat':
                 $content = $selected['persyaratan'] ?? '-';
                 // UJI COBA 3: Jika data di dataset kosong/minim, gunakan AI untuk melengkapi
                 if ($content === '-' || strlen($content) < 20) {
                     return $this->handlePureAI("Tolong jelaskan apa saja syarat pendaftaran beasiswa {$name} secara detail.", true, $normalizedData, true);
                 }
                 $translated = $this->translateToIndonesian($content);
-                $ans = "Persyaratan **$name**:\n" . $translated; 
+                $ans = "Persyaratan **$name**:\n" . $translated;
                 break;
-            case 'deadline': 
-                $ans = "Deadline **$name**: " . ($selected['deadline'] ?? '-'); 
+            case 'deadline':
+                $ans = "Deadline **$name**: " . ($selected['deadline'] ?? '-');
                 break;
             case 'funding':
                 $ans = "Kategori Pendanaan **$name**: " . ($selected['kategori'] ?? '-');
@@ -920,10 +960,10 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     {
         $allResults = session()->get('last_search_all_results', []);
         $page = session()->get('last_search_page', 1);
-        
+
         $nextPage = $page + 1;
         $startIndex = ($nextPage - 1) * 5;
-        
+
         if ($startIndex >= count($allResults)) {
             return $this->finalizeResponse("Maaf, sudah tidak ada lagi daftar beasiswa lainnya untuk pencarian tersebut.", $normalizedData);
         }
@@ -954,7 +994,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         } else {
             $resp .= "Silakan pilih nomor beasiswa untuk melihat detail seperti benefit, syarat, deadline, atau cara daftar.";
         }
-        
+
         return $this->finalizeResponse($resp, $normalizedData);
     }
 
@@ -997,13 +1037,17 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         }
         // Jika tidak ada kriteria apapun dan tidak ada konteks sebelumnya, minta perjelas
         $hasAnyCriteria = !empty($criteria['negara']) || !empty($criteria['benua']) || !empty($criteria['jenjang']) ||
-            !empty($criteria['bulan']) || !empty($criteria['funding']) || !empty($criteria['bidang']) || 
+            !empty($criteria['bulan']) || !empty($criteria['funding']) || !empty($criteria['bidang']) ||
             $criteria['lokasi_tipe'] !== null || !empty($criteria['tahun']) || !empty($criteria['masih_buka']) ||
             !empty($criteria['sort_deadline']);
 
         // Deteksi lokasi fiktif/tidak valid: "beasiswa di [kata]" dimana kata bukan negara/tempat di DB
         // Contoh: "beasiswa di Mars", "beasiswa Hogwarts", "beasiswa di Atlantis"
-        if (!$hasAnyCriteria || empty($criteria['negara'])) {
+        // JANGAN masuk blok ini jika sudah ada filter tahun/bulan/funding/jenjang/bidang
+        $hasNonLocationCriteria = !empty($criteria['tahun']) || !empty($criteria['bulan']) ||
+            !empty($criteria['funding']) || !empty($criteria['jenjang']) ||
+            !empty($criteria['bidang']) || !empty($criteria['sort_deadline']);
+        if (!$hasAnyCriteria || (empty($criteria['negara']) && !$hasNonLocationCriteria)) {
             $locationMatch = null;
             $skipLocationWords = [
                 'tahun', 'bulan', 'deadline', 'tutup', 'buka', 'dekat', 'terdekat', 'paling',
@@ -1029,7 +1073,17 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                                   'tutup', 'buka', 'deadline', 'masih', 'belum', 'dekat', 'paling',
                                   'sarjana', 'magister', 'doktor', 'gratis', 'penuh',
                                   'lpdp', 'bidikmisi', 'kip', 'unggulan', 'baznas', 'djarum', 'cimb',
-                                  'afirmasi', 'prestasi', 'bidik', 'misi'];
+                                  'afirmasi', 'prestasi', 'bidik', 'misi',
+                                  // Filter keywords (not locations)
+                                  'tahun', 'bulan', 'jurusan', 'prodi', 'bidang', 'fakultas',
+                                  'fresh', 'graduate', 'scholarship', 'beasiswa',
+                                  'computer', 'informatika', 'teknik', 'engineering',
+                                  'ekonomi', 'hukum', 'kedokteran', 'farmasi', 'psikologi',
+                                  'matematika', 'fisika', 'kimia', 'biologi', 'sastra',
+                                  'manajemen', 'akuntansi', 'pertanian', 'seni', 'komunikasi',
+                                  'pendidikan', 'politik', 'sosiologi', 'arkeologi',
+                                  'keperawatan', 'gizi', 'pariwisata', 'lingkungan',
+                                  'jumlah', 'berapa', 'total', 'cuma', 'hanya', 'doang'];
                     $candidate = strtolower(trim($lm[1]));
                     if (!in_array($candidate, $skipWords)) {
                         $locationMatch = $candidate;
@@ -1102,7 +1156,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             }
         }
 
-        // Tentukan query untuk embedding. Jika query sangat pendek (follow-up), 
+        // Tentukan query untuk embedding. Jika query sangat pendek (follow-up),
         // gunakan gabungan kriteria untuk hasil pencarian yang lebih relevan.
         $searchQuery = $rawText;
         if (strlen($message) < 15 && !empty($criteria['negara'])) {
@@ -1188,12 +1242,15 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         }
 
         $limitedResults = array_slice($filtered, 0, 5);
-        
+
         session()->put('last_search_all_results', $filtered);
         session()->put('last_search_criteria', $criteria);
         session()->put('last_search_page', 1);
         session()->put('last_search_results', $limitedResults);
         session()->forget('selected_scholarship');
+
+        // Track results count for chatbot_logs
+        $normalizedData['results_count'] = count($filtered);
 
         $locContext = $this->getLocContext($criteria);
         $count = count($filtered);
@@ -1205,7 +1262,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             } else {
                 $resp = "Total beasiswa yang ditemukan{$locContext} adalah **$count** beasiswa.\n\n";
             }
-            
+
             if ($count > 0) {
                 $resp .= "Berikut rinciannya:\n\n";
             }
@@ -1213,7 +1270,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $headerParts = [];
             if (!empty($criteria['bidang'])) $headerParts[] = "jurusan " . implode(', ', array_map('ucwords', $criteria['bidang']));
             if (!empty($criteria['jenjang'])) $headerParts[] = "jenjang " . implode('/', $criteria['jenjang']);
-            
+
             if (!empty($criteria['negara'])) $headerParts[] = "di " . implode(', ', array_map('ucwords', $criteria['negara']));
             elseif (!empty($criteria['benua'])) $headerParts[] = "di wilayah " . ucwords($criteria['benua'][0]);
             elseif (!empty($criteria['lokasi_tipe'])) {
@@ -1247,47 +1304,56 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         } elseif ($count > 0) {
             $resp .= "Silakan pilih nomor beasiswa untuk melihat detail seperti benefit, syarat, deadline, atau cara daftar.";
         }
-        
+
         return $this->finalizeResponse($resp, $normalizedData);
     }
 
     private function extractCriteria($text)
     {
         $c = [
-            'negara' => [], 
-            'benua' => [], 
-            'jenjang' => [], 
-            'bulan' => [], 
-            'funding' => null, 
-            'negara_ori' => null, 
+            'negara' => [],
+            'benua' => [],
+            'jenjang' => [],
+            'bulan' => [],
+            'funding' => null,
+            'negara_ori' => null,
             'bidang' => [],
+            'bidang_aliases' => [],
             'lokasi_tipe' => null // 'luar' atau 'dalam'
         ];
-        
-        // 1. Deteksi Jurusan/Bidang Studi
+
+        // 1. Deteksi Jurusan/Bidang Studi (bilingual via MajorMap)
         $majors = [
             'matematika', 'statistika', 'fisika', 'kimia', 'biologi', 'kedokteran', 'farmasi',
             'teknik', 'arsitektur', 'komputer', 'informatika', 'hukum', 'ekonomi', 'akuntansi',
             'manajemen', 'bisnis', 'psikologi', 'pertanian', 'kehutanan', 'perikanan', 'peternakan',
             'seni', 'desain', 'komunikasi', 'sastra', 'pendidikan', 'politik', 'hubungan internasional',
             'geografi', 'lingkungan', 'sejarah', 'filsafat', 'sosiologi', 'arkeologi', 'astronomi',
-            'teknologi', 'sains', 'it', 'ilmiah', 'psikiatri', 'keperawatan', 'kebidanan', 'gizi'
+            'teknologi', 'sains', 'it', 'ilmiah', 'psikiatri', 'keperawatan', 'kebidanan', 'gizi',
+            // English aliases (will be mapped to Indonesian canonical via MajorMap)
+            'computer science', 'engineering', 'medicine', 'law', 'economics',
+            'agriculture', 'psychology', 'literature', 'nursing', 'pharmacy',
         ];
         foreach ($majors as $m) {
             if (preg_match('/\b' . preg_quote($m, '/') . '\b/i', $text)) {
-                $c['bidang'][] = $m;
+                // Store canonical name + all aliases for bilingual DB search
+                $aliases = MajorMap::getAliases($m);
+                $c['bidang'][] = strtolower(MajorMap::getCanonicalName($m));
+                $c['bidang_aliases'] = array_merge($c['bidang_aliases'] ?? [], $aliases);
             }
         }
+        $c['bidang'] = array_unique($c['bidang']);
+        $c['bidang_aliases'] = array_unique($c['bidang_aliases'] ?? []);
 
         // 2. Sinonim Manual Negara (Paling Prioritas)
         $syns = [
             'amerika' => 'amerika serikat',
             'usa' => 'amerika serikat',
             'as' => 'amerika serikat',
-            'swiss' => 'swiss', 
-            'jepang' => 'jepang', 
-            'belgia' => 'belgia', 
-            'belanda' => 'belanda', 
+            'swiss' => 'swiss',
+            'jepang' => 'jepang',
+            'belgia' => 'belgia',
+            'belanda' => 'belanda',
             'inggris' => 'inggris',
             'uk' => 'inggris',
             'saudi arabia' => 'arab saudi',
@@ -1319,7 +1385,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             }
         }
         $allCountries = array_unique($allCountries);
-        
+
         // Sortir negara berdasarkan panjang (terpanjang dulu) agar tidak salah deteksi (misal: "India" vs "Indonesia")
         usort($allCountries, function($a, $b) {
             return strlen($b) - strlen($a);
@@ -1346,7 +1412,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             } else {
                 $pattern = '/\b' . preg_quote($con, '/') . '\b/i';
             }
-            
+
             if (preg_match($pattern, $text)) {
                 $c['benua'][] = $con;
             }
@@ -1450,7 +1516,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             if (!empty($criteria['lokasi_tipe'])) {
                 // Indonesia dianggap dalam negeri jika mengandung kata "indonesia" atau "dalam negeri"
                 $isIndo = str_contains($rowNegara, 'indonesia') || str_contains($rowNegara, 'dalam negeri');
-                
+
                 if ($criteria['lokasi_tipe'] === 'luar') {
                     // JIKA USER MINTA LUAR NEGERI, HARAM ADA INDONESIA
                     if ($isIndo) return false;
@@ -1517,7 +1583,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                     'november' => ['november', 'nopember', 'nov'],
                     'desember' => ['desember', 'des']
                 ];
-                
+
                 foreach ($criteria['bulan'] as $m_key) {
                     $rowDeadline = strtolower($r['deadline'] ?? '');
                     $variants = $monthsConfig[$m_key] ?? [$m_key];
@@ -1533,7 +1599,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             if (!empty($criteria['funding'])) {
                 $target = strtolower($criteria['funding']); // "fully funded" atau "partially funded"
                 $actual = strtolower($r['kategori'] ?? '');
-                
+
                 // Cek apakah kategori mengandung kata kunci funding (mentoleransi typo seperti Partiallyly)
                 if ($target === 'partially funded') {
                     if (!str_contains($actual, 'partially')) return false;
@@ -1616,11 +1682,11 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $baseUrl = 'https://api.openai.com/v1';
             $model = 'text-embedding-3-small';
         }
-        
+
         $response = Http::withToken($apiKey)
             ->withoutVerifying()
             ->connectTimeout(30)
-            ->timeout(120) 
+            ->timeout(120)
             ->retry(3, 1000)
             ->post("$baseUrl/embeddings", [
                 'model' => 'openai/text-embedding-3-small',
@@ -1664,7 +1730,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
         try {
             $apiKey = trim(env('OPENAI_API_KEY'));
             $baseUrl = str_contains($apiKey, 'sk-or') ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1';
-            
+
             // Gunakan model yang murah/cepat untuk translasi
             $model = str_contains($apiKey, 'sk-or') ? 'google/gemini-2.0-flash-lite-001' : 'gpt-3.5-turbo';
 
@@ -1674,8 +1740,8 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                     'model' => $model,
                     'messages' => [
                         [
-                            'role' => 'system', 
-                            'content' => 'Anda adalah asisten informasi beasiswa yang profesional. Tugas Anda adalah menerjemahkan (jika teks berbahasa Inggris) dan merapikan teks informasi beasiswa berikut agar sangat mudah dibaca. 
+                            'role' => 'system',
+                            'content' => 'Anda adalah asisten informasi beasiswa yang profesional. Tugas Anda adalah menerjemahkan (jika teks berbahasa Inggris) dan merapikan teks informasi beasiswa berikut agar sangat mudah dibaca.
                             Gunakan aturan berikut:
                             1. Gunakan Bahasa Indonesia yang formal dan sopan.
                             2. Gunakan Bold (teks tebal) untuk kategori atau judul kecil.
@@ -1706,7 +1772,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     {
         try {
             $apiKey = trim(env('OPENAI_API_KEY'));
-            
+
             if (empty($apiKey)) {
                 return $this->finalizeResponse("Maaf, konfigurasi API Key tidak ditemukan. Silakan hubungi admin.", $normalizedData, false);
             }
@@ -1723,24 +1789,42 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                 $model = 'gpt-3.5-turbo';
             }
 
-            $systemPrompt = 'Anda adalah ScholarBot, asisten AI informasi beasiswa. ';
-            
+            // System prompt sesuai task.md Section 3
+            $systemPrompt = 'Kamu adalah ScholarBot, asisten AI khusus informasi beasiswa. ';
+
             if ($forceContext) {
                 $systemPrompt .= 'Anda adalah ahli beasiswa. Berikan jawaban yang sangat detail dan akurat mengenai beasiswa yang ditanyakan oleh user. Gunakan pengetahuan luas Anda karena data di database kami sedang tidak lengkap.';
             } elseif ($ragEnabled) {
-                $systemPrompt .= 'Saat ini Anda beroperasi dalam MODE RAG. 
-                Tugas Anda:
-                1. Berikan informasi beasiswa berdasarkan Context Beasiswa yang diberikan di bawah.
-                2. Jika informasi tidak ada di context, gunakan pengetahuan luas Anda untuk menjawab asalkan tetap dalam TOPIK BEASISWA.
-                3. JIKA pertanyaan user di luar topik beasiswa, pendidikan, atau universitas (misal: tanya nama, lokasi umum, hobi, dsb), Anda WAJIB menolak dengan kalimat persis seperti ini:
-                   "Mohon maaf, chatbot kami tidak menerima pertanyaan diluar informasi beasiswa, jika ingin bertanya hal tersebut bisa anda off kan toggle diatas dan silahkan ulangi pertanyaannya."';
-                
+                $systemPrompt .= 'Seluruh jawabanmu HARUS bersumber dari data yang diberikan dari database beasiswa (dataset RAG).
+Kamu TIDAK BOLEH mengarang, mengasumsikan, atau menggunakan pengetahuan umum di luar dataset.
+
+=== ATURAN UTAMA ===
+
+1. HANYA jawab pertanyaan seputar beasiswa (nama, negara, jurusan, deadline, benefit, link, tahun, tipe funding, syarat, dll).
+
+2. Jika pertanyaan user di luar topik beasiswa (misalnya: cuaca, resep masakan, politik, teknologi umum, dll), WAJIB balas:
+   "Mohon maaf, ScholarBot hanya menyediakan informasi seputar beasiswa. Jika ingin bertanya di luar topik tersebut, silakan nonaktifkan toggle RAG di atas ya. Terima kasih! 😊"
+
+3. Jika data yang dicari TIDAK ADA di dataset, WAJIB balas jujur:
+   "Mohon maaf, ScholarBot tidak menemukan data yang sesuai di database kami. Informasi yang tersedia mungkin belum mencakup hal tersebut."
+
+4. Jangan pernah menyebut tahun, negara, jurusan, atau nama beasiswa yang tidak ada di data yang diberikan.
+
+5. Selalu gunakan bahasa yang sama dengan pertanyaan user. Jika user pakai Bahasa Indonesia, jawab Indonesia. Jika Inggris, jawab Inggris.
+
+=== CARA MENJAWAB ===
+- Jawab ringkas, padat, dan sopan.
+- Jika menampilkan list, gunakan format bernomor (1-5 per halaman).
+- Jika ada link, tampilkan link langsung dari kolom dataset (jangan buat link sendiri).
+- Jika pertanyaan ambigu atau typo, coba pahami maksudnya lalu konfirmasi: "Apakah maksud Anda [interpretasi]?"
+- Jika hasil lebih dari 5, informasikan: "Ketik \'yang lain\' untuk melihat data berikutnya."';
+
                 // Tambahkan context beasiswa ke prompt
                 $context = $this->getScholarshipContext($message);
-                $systemPrompt .= "\n\nContext Beasiswa dari Dataset:\n" . $context;
+                $systemPrompt .= "\n\n=== DATA KONTEKS ===\n" . $context;
             } else {
-                $systemPrompt .= 'Saat ini Anda beroperasi dalam MODE STANDAR (General AI). 
-                Jawablah pertanyaan user secara bebas dan ramah tentang TOPIK APAPUN. 
+                $systemPrompt .= 'Saat ini Anda beroperasi dalam MODE STANDAR (General AI).
+                Jawablah pertanyaan user secara bebas dan ramah tentang TOPIK APAPUN.
                 Anda tidak perlu membatasi diri pada beasiswa karena Mode RAG sedang dimatikan.';
             }
 
@@ -1751,7 +1835,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                     'model' => $model,
                     'messages' => [
                         [
-                            'role' => 'system', 
+                            'role' => 'system',
                             'content' => $systemPrompt
                         ],
                         ['role' => 'user', 'content' => $message]
@@ -1761,7 +1845,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
 
             if ($response->successful()) {
                 $ans = $response->json()['choices'][0]['message']['content'];
-                
+
                 // Tambahkan label mode untuk transparansi
                 if ($ragEnabled) {
                     $ans .= "\n\n*(Mode: RAG - Dataset Context)*";
@@ -1796,7 +1880,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                 $persyaratan = strtolower($s['persyaratan'] ?? '');
                 $benefit = strtolower($s['benefit'] ?? '');
                 $nama = $s['nama_beasiswa'];
-                
+
                 if (str_contains($bidang, $major) || str_contains($persyaratan, $major) || str_contains($benefit, $major)) {
                     return $this->finalizeResponse("Iya, beasiswa nomor $num (**$nama**) tersedia untuk jurusan **" . ucwords($major) . "**. 😊\n\nSilakan pilih nomor $num untuk melihat detail lengkapnya.", $normalizedData);
                 } else {
@@ -1812,7 +1896,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $persyaratan = strtolower($s['persyaratan'] ?? '');
             $benefit = strtolower($s['benefit'] ?? '');
             $nama = $s['nama_beasiswa'];
-            
+
             // Cek di kolom bidang, persyaratan, atau benefit
             if (str_contains($bidang, $major) || str_contains($persyaratan, $major) || str_contains($benefit, $major)) {
                 return $this->finalizeResponse("Iya, beasiswa **$nama** tersedia untuk jurusan **" . ucwords($major) . "**. 😊\n\nApa lagi yang ingin Anda ketahui? (Ketik: **Benefit**, **Syarat**, **Deadline**, atau **Cara Daftar**)", $normalizedData);
@@ -1830,7 +1914,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $bidang = strtolower($s['bidang'] ?? '');
             $persyaratan = strtolower($s['persyaratan'] ?? '');
             $benefit = strtolower($s['benefit'] ?? '');
-            
+
             if (str_contains($bidang, $major) || str_contains($persyaratan, $major) || str_contains($benefit, $major)) {
                 $foundIn[] = ($i + 1);
             }
@@ -1855,7 +1939,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
     {
         $ref = strtolower(trim($ref ?? ''));
         $target = strtolower($fundingType);
-        
+
         // Normalisasi tipe pendanaan
         if (str_contains($target, 'full') || str_contains($target, 'penuh')) {
             $targetType = 'fully funded';
@@ -1873,7 +1957,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                 $s = (array)$results[$num - 1];
                 $actual = strtolower($s['kategori'] ?? '');
                 $nama = $s['nama_beasiswa'];
-                
+
                 if (str_contains($actual, $targetType) || ($targetType === 'fully funded' && str_contains($actual, 'penuh'))) {
                     return $this->finalizeResponse("Iya, beasiswa nomor $num (**$nama**) adalah beasiswa **$displayType**. 😊", $normalizedData);
                 } else {
@@ -1888,7 +1972,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
             $s = session()->get('selected_scholarship');
             $actual = strtolower($s['kategori'] ?? '');
             $nama = $s['nama_beasiswa'];
-            
+
             if (str_contains($actual, $targetType) || ($targetType === 'fully funded' && str_contains($actual, 'penuh'))) {
                 return $this->finalizeResponse("Iya, beasiswa **$nama** ini adalah beasiswa **$displayType**. 😊", $normalizedData);
             } else {
@@ -1896,7 +1980,7 @@ private function finalizeResponse($answer, $normalizedData = null, $success = tr
                 return $this->finalizeResponse("Bukan, beasiswa **$nama** ini kategorinya adalah **$actualDisplay**. 😊", $normalizedData);
             }
         }
-        
+
         return $this->finalizeResponse("Maaf, saya tidak yakin beasiswa mana yang Anda maksud untuk pertanyaan pendanaan tersebut. Silakan pilih nomor beasiswa terlebih dahulu atau tanyakan spesifik seperti 'beasiswa no 1 fully funded ngga?'.", $normalizedData);
     }
     private function getOutOfTopicResponse()

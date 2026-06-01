@@ -15,11 +15,15 @@
                     <x-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')">
                         {{ __('Dashboard') }}
                     </x-nav-link>
-                    
+
                     @role('admin')
 
                     <x-nav-link :href="route('admin.scholarships.index')" :active="request()->routeIs('admin.scholarships.*')">
                         {{ __('Scholarships') }}
+                    </x-nav-link>
+
+                    <x-nav-link :href="route('admin.chatbot-dashboard')" :active="request()->routeIs('admin.chatbot-dashboard')">
+                        {{ __('Chatbot Analytics') }}
                     </x-nav-link>
                     @endrole
                 </div>
@@ -78,11 +82,15 @@
             <x-responsive-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')">
                 {{ __('Dashboard') }}
             </x-responsive-nav-link>
-            
+
             @role('admin')
 
             <x-responsive-nav-link :href="route('admin.scholarships.index')" :active="request()->routeIs('admin.scholarships.*')">
                 {{ __('Scholarships') }}
+            </x-responsive-nav-link>
+
+            <x-responsive-nav-link :href="route('admin.chatbot-dashboard')" :active="request()->routeIs('admin.chatbot-dashboard')">
+                {{ __('Chatbot Analytics') }}
             </x-responsive-nav-link>
             @endrole
         </div>

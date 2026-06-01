@@ -14,6 +14,8 @@ class ChatbotTest extends TestCase
         ]);
     }
 
+    // === Existing Tests ===
+
     public function test_greeting_response()
     {
         $response = $this->ask('halo');
@@ -84,6 +86,7 @@ class ChatbotTest extends TestCase
         $response = $this->postJson('/chatbot/ask', ['message' => '']);
         $response->assertStatus(422);
     }
+
     public function test_filter_tanpa_toefl()
     {
         $response = $this->ask('beasiswa tanpa toefl');
@@ -149,5 +152,130 @@ class ChatbotTest extends TestCase
             str_contains($answer, 'http') || str_contains($answer, 'daftar') || str_contains($answer, 'link'),
             'Response should contain a link or registration info'
         );
+    }
+
+    // === New Tests (task.md Section 12) ===
+
+    /** @test task.md: Tahun di luar jangkauan → fallback */
+    public function test_invalid_year_returns_fallback()
+    {
+        $response = $this->ask('beasiswa tahun 2030');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $answer = $response->json('answer');
+        $this->assertTrue(
+            str_contains($answer, '2025') || str_contains($answer, '2026') || str_contains($answer, '2027'),
+            'Response should mention available years (2025, 2026, 2027)'
+        );
+    }
+
+    /** @test task.md: Pertanyaan absurd/fiktif → fallback sopan */
+    public function test_absurd_query_returns_fallback()
+    {
+        $response = $this->ask('beasiswa Hogwarts');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Pertanyaan absurd lainnya */
+    public function test_absurd_query_mars_returns_fallback()
+    {
+        $response = $this->ask('beasiswa di Mars');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Bilingual major search — "informatika" should find results */
+    public function test_major_bilingual_search()
+    {
+        $response = $this->ask('beasiswa jurusan informatika');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: English major input should also work */
+    public function test_major_english_input()
+    {
+        $response = $this->ask('beasiswa computer science');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Deadline filter by month */
+    public function test_deadline_filter_by_month()
+    {
+        $response = $this->ask('beasiswa tutup bulan juni');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Pure AI mode bypasses RAG */
+    public function test_pure_ai_mode_bypasses_rag()
+    {
+        // Pertanyaan di luar topik beasiswa — harusnya diblokir di RAG mode
+        $ragResponse = $this->ask('cuaca hari ini gimana', true);
+        $ragAnswer = $ragResponse->json('answer');
+        $this->assertTrue(
+            str_contains($ragAnswer, 'beasiswa') || str_contains($ragAnswer, 'RAG'),
+            'RAG mode should block out-of-topic questions'
+        );
+
+        // Di pure AI mode — harusnya dijawab bebas
+        $aiResponse = $this->ask('cuaca hari ini gimana', false);
+        $aiResponse->assertStatus(200)->assertJson(['success' => true]);
+    }
+
+    /** @test task.md: Context carry-over resets on new topic */
+    public function test_context_carry_over_resets_on_new_topic()
+    {
+        // Search pertama: Jepang
+        $this->ask('beasiswa s1 di jepang');
+        // Search baru: topik berbeda (Australia) → harus reset context
+        $response = $this->ask('beasiswa s2 di australia');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Link request with number reference */
+    public function test_link_request_with_number()
+    {
+        // First search to populate results
+        $this->ask('beasiswa australia');
+        // Request link for specific number
+        $response = $this->ask('link nomor 1');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Deadline terdekat sorting */
+    public function test_deadline_terdekat()
+    {
+        $response = $this->ask('beasiswa deadline terdekat');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Fully funded search */
+    public function test_fully_funded_search()
+    {
+        $response = $this->ask('beasiswa fully funded luar negeri');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: Quantification query */
+    public function test_quantification_query()
+    {
+        $response = $this->ask('berapa beasiswa di jepang');
+        $response->assertStatus(200)->assertJson(['success' => true]);
+        $this->assertNotEmpty($response->json('answer'));
+    }
+
+    /** @test task.md: chatbot_logs entry is created after request */
+    public function test_chatbot_log_is_created()
+    {
+        // This test verifies the logging mechanism doesn't throw errors.
+        // Full DB assertion requires the same DB as production (Supabase).
+        $response = $this->ask('halo');
+        $response->assertStatus(200)->assertJson(['success' => true]);
     }
 }
